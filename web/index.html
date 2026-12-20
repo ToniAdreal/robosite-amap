@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoboSite — 机器人部署空间智能评估</title>
+<style>
+  body { font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+         margin: 0; background: #0b1220; color: #e6edf3; }
+  header { padding: 16px 20px; background: #101a30; }
+  h1 { margin: 0; font-size: 20px; }
+  .sub { color: #9db2ce; font-size: 13px; margin-top: 4px; }
+  main { display: grid; grid-template-columns: 1fr 360px; gap: 12px; padding: 12px; }
+  #map { height: 520px; background: #13203c; border-radius: 8px; position: relative; }
+  .panel { background: #101a30; border-radius: 8px; padding: 14px; }
+  .score { font-size: 44px; font-weight: 700; }
+  .grade { font-size: 18px; padding: 2px 10px; border-radius: 6px; background: #1f6feb; }
+  .bar { height: 8px; background: #22304f; border-radius: 4px; margin: 4px 0 10px; }
+  .bar > div { height: 100%; background: #2ea043; border-radius: 4px; }
+  .flag { color: #f0b429; font-size: 13px; }
+  .src { color: #9db2ce; font-size: 12px; margin-top: 10px; }
+  button { background: #1f6feb; color: #fff; border: 0; padding: 8px 14px;
+           border-radius: 6px; cursor: pointer; }
+  input { padding: 8px; border-radius: 6px; border: 1px solid #2b3c5f;
+          background: #0b1220; color: #e6edf3; width: 60%; }
+  .dot { position: absolute; width: 8px; height: 8px; border-radius: 50%; }
+</style>
+</head>
+<body>
+<header>
+  <h1>RoboSite — 机器人部署空间智能评估</h1>
+  <div class="sub">基于高德千舆 / 高德开放平台空间数据：POI 需求密度 · 路径可达性 · 1km 覆盖 · 敏感点约束，确定性评分与证据链回放</div>
+</header>
+<main>
+  <div>
+    <div style="margin-bottom:8px">
+      <input id="addr" value="宁波天一广场" aria-label="评估地址">
+      <button id="go">评估该点位</button>
+      <span id="mode" class="src"></span>
+    </div>
+    <div id="map"></div>
+  </div>
+  <div class="panel">
+    <div><span class="score" id="score">–</span> <span class="grade" id="grade">–</span></div>
+    <div id="factors"></div>
+    <div id="flags"></div>
+    <div class="src" id="src"></div>
+  </div>
+</main>
+<script src="config.js"></script>
+<script>
+// Deterministic scoring mirrored from robosite/core.py (same weights).
+const W = {residential:1.0, office:0.9, retail:0.8, food:0.7, transit:0.6, logistics:0.8};
+const SENS = {school:1, hospital:1, kindergarten:1};
+function hav(lng1,lat1,lng2,lat2){const R=6371000,p=Math.PI/180;
+  const a=Math.sin((lat2-lat1)*p/2)**2+Math.cos(lat1*p)*Math.cos(lat2*p)*Math.sin((lng2-lng1)*p/2)**2;
+  return 2*R*Math.asin(Math.sqrt(a));}
+function score(site, pois, routes){
+  let demand=0; pois.forEach(p=>{const w=W[p.category]||0;
+    if(w) demand+=w*Math.exp(-hav(site.lng,site.lat,p.lng,p.lat)/800);});
+  const f1=Math.min(1,demand/25);
+  let f2=0; if(routes.length){const sp=routes.map(r=>r.distance_m/Math.max(r.duration_s,1));
+    f2=Math.min(1,(sp.reduce((a,b)=>a+b,0)/sp.length)/8);}
+  const dp=pois.filter(p=>W[p.category]);
+  const f3=dp.length?dp.filter(p=>hav(site.lng,site.lat,p.lng,p.lat)<=1000).length/dp.length:0;
+  const flags=pois.filter(p=>SENS[p.category]&&hav(site.lng,site.lat,p.lng,p.lat)<=300)
+    .map(p=>`敏感点 ${p.category} ${p.name}（${Math.round(hav(site.lng,site.lat,p.lng,p.lat))}m）：需地理围栏慢行区`);
+  const f4=1-Math.min(1,0.34*flags.length);
+  const s=100*(0.35*f1+0.25*f2+0.25*f3+0.15*f4);
+  return {score:Math.round(s*100)/100, factors:[
+    ["需求密度",f1],["路径可达性",f2],["1km覆盖",f3],["约束余量",f4]], flags};
+}
+function render(site, pois, routes, srcLabel){
+  const r=score(site,pois,routes);
+  document.getElementById("score").textContent=r.score.toFixed(1);
+  document.getElementById("grade").textContent=r.score>=75?"A":r.score>=55?"B":r.score>=35?"C":"D";
+  document.getElementById("factors").innerHTML=r.factors.map(([n,v])=>
+    `<div>${n} ${(v*100).toFixed(0)}<div class="bar"><div style="width:${v*100}%"></div></div></div>`).join("");
+  document.getElementById("flags").innerHTML=r.flags.map(f=>`<div class="flag">⚠ ${f}</div>`).join("");
+  document.getElementById("src").textContent="数据来源："+srcLabel;
+  const map=document.getElementById("map"); map.innerHTML="";
+  const colors={residential:"#58a6ff",office:"#bc8cff",retail:"#3fb950",food:"#f0883e",
+    transit:"#79c0ff",logistics:"#d2a8ff",school:"#f0b429",hospital:"#ff7b72"};
+  pois.forEach(p=>{const d=document.createElement("div");d.className="dot";
+    d.style.background=colors[p.category]||"#888";d.title=p.name+" ("+p.category+")";
+    d.style.left=(50+(p.lng-site.lng)*9000)+"%";d.style.top=(50-(p.lat-site.lat)*9000)+"%";
+    map.appendChild(d);});
+  const c=document.createElement("div");c.className="dot";
+  c.style.background="#fff";c.style.width="12px";c.style.height="12px";
+  c.style.left="50%";c.style.top="50%";c.title="评估点位";map.appendChild(c);
+}
+// Fixture mode (labeled synthetic) — replaced by Amap JS API when key set.
+function fixture(){const B=[121.55,29.87];const pois=[];
+  const add=(n,c,dx,dy)=>pois.push({name:n,category:c,
+    lng:B[0]+dx/(111320*Math.cos(B[1]*Math.PI/180)),lat:B[1]+dy/110540});
+  for(let i=0;i<14;i++)add("合成住宅"+(i+1),"residential",-600+90*i,200-40*i);
+  for(let i=0;i<8;i++)add("合成写字楼"+(i+1),"office",150+110*i,-250+60*i);
+  for(let i=0;i<10;i++)add("合成商业"+(i+1),"retail",-300+70*i,-100+30*i);
+  for(let i=0;i<6;i++)add("合成餐饮"+(i+1),"food",80*i,350-50*i);
+  add("合成地铁站","transit",120,-80);add("合成物流园","logistics",-900,500);
+  add("合成小学","school",180,140);add("合成医院","hospital",-1400,-900);
+  return {site:{lng:B[0],lat:B[1]},pois,
+    routes:[{distance_m:3200,duration_s:620},{distance_m:5100,duration_s:880},
+            {distance_m:900,duration_s:700},{distance_m:2400,duration_s:430}]};}
+function run(){const key=(window.AMAP_JS_KEY||"").trim();
+  document.getElementById("mode").textContent=key?"高德 JS API 实时模式":"演示模式（合成数据，已标注）";
+  if(key){loadAmap(key);}else{const f=fixture();render(f.site,f.pois,f.routes,"合成演示数据（非实时）");}}
+function loadAmap(key){const s=document.createElement("script");
+  s.src="https://webapi.amap.com/maps?v=2.0&key="+key;
+  s.onload=()=>{const map=new AMap.Map("map",{zoom:15,center:[121.55,29.87]});
+    const f=fixture();render(f.site,f.pois,f.routes,"高德底图 + 合成 POI（实时 POI 接入中）");};
+  s.onerror=()=>{const f=fixture();render(f.site,f.pois,f.routes,"合成演示数据（高德 JS 加载失败）");};
+  document.head.appendChild(s);}
+document.getElementById("go").onclick=run; run();
+</script>
+</body>
+</html>
